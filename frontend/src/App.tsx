@@ -19,6 +19,7 @@ type Summary = {
   state: 'idle' | 'loading' | 'success' | 'partial' | 'error' | 'stale'
   total: number | null
   message: string
+  snapshotDate?: string
 }
 
 const initialSummary: Summary = {
@@ -216,6 +217,7 @@ function App() {
       const response = await requestCalculation(
         valid.map((item) => item.input),
       )
+      const snapshotDate = response.as_of_date?.split('-').reverse().join('.')
 
       // index в ответе относится к отправленному массиву.
       const byId = new Map(
@@ -255,7 +257,10 @@ function App() {
             ...trade,
             status: 'error',
             result: null,
-            error: errorMessage(row.error),
+            error:
+              row.error.code === 'PARAMETER_SNAPSHOT_NOT_FOUND' && snapshotDate
+                ? `На ${snapshotDate} нет данных по этой облигации. Сделка не включена в итог.`
+                : errorMessage(row.error),
             fieldErrors,
           }
         }),
@@ -273,6 +278,7 @@ function App() {
               ? 'success'
               : 'partial',
         total: response.total_value,
+        snapshotDate,
         message:
           successful === 0
             ? 'Не удалось рассчитать сделки. Причины указаны в карточках.'
@@ -335,7 +341,7 @@ function App() {
           <strong>Демонстрационный режим.</strong>{' '}
           Учебные ответы, без обращения к API.
           ISIN RU000A000008: количество 100, -100 или -10.
-          ISIN RU000A000016: пример нехватки данных.
+          ISIN RU000A000024: нет данных на дату расчёта.
         </div>
       )}
 
@@ -624,6 +630,12 @@ function App() {
           {summary.state === 'partial' && (
             <p className="partial-label">
               По успешно рассчитанным сделкам
+            </p>
+          )}
+
+          {summary.snapshotDate && (
+            <p className="summary-description">
+              Дата данных: {summary.snapshotDate}
             </p>
           )}
 

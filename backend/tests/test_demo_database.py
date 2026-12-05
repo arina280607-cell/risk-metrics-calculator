@@ -1,3 +1,4 @@
+from datetime import timedelta
 from decimal import Decimal
 
 import psycopg
@@ -65,13 +66,18 @@ def test_demo_data_errors(demo_client, isin, code):
 
 def test_demo_can_be_loaded_twice(demo_client):
     with get_connection() as connection:
-        original = connection.execute("SELECT * FROM snapshot_batches").fetchone()
+        original = connection.execute(
+            "SELECT * FROM snapshot_batches ORDER BY as_of_date"
+        ).fetchall()
     init_demo_db.initialize_demo_database()
     with get_connection() as connection:
-        snapshots = connection.execute("SELECT * FROM snapshot_batches").fetchall()
-        assert snapshots == [original]
+        snapshots = connection.execute(
+            "SELECT * FROM snapshot_batches ORDER BY as_of_date"
+        ).fetchall()
+        assert snapshots == original
+        assert len(snapshots) == 23
         for table, count in [
-            ("instruments", 7), ("fx_rates", 2), ("instrument_parameters", 6)
+            ("instruments", 67), ("fx_rates", 86), ("instrument_parameters", 1334)
         ]:
             row = connection.execute(
                 psycopg.sql.SQL("SELECT count(*) AS count FROM {}").format(
@@ -82,18 +88,15 @@ def test_demo_can_be_loaded_twice(demo_client):
 
 
 def test_failed_demo_load_rolls_back(postgres_schema, monkeypatch):
-    monkeypatch.setattr(
-        init_demo_db,
-        "PARAMETERS",
-        [*init_demo_db.PARAMETERS,
-         ("RU000A000024", "EUR", "1000", "95", "4", "20", "fixed", 2)],
-    )
-    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+    monkeypatch.setattr(init_demo_db, "FX_RATES", [("RUB", "1")])
+    with pytest.raises(ValueError, match="RU000A000032: нет курса USD"):
         init_demo_db.initialize_demo_database()
 
     with get_connection() as connection:
         assert connection.execute("SELECT count(*) AS count FROM snapshot_batches").fetchone()["count"] == 0
         assert connection.execute("SELECT count(*) AS count FROM instruments").fetchone()["count"] == 0
+        assert connection.execute("SELECT count(*) AS count FROM instrument_parameters").fetchone()["count"] == 0
+        assert connection.execute("SELECT count(*) AS count FROM fx_rates").fetchone()["count"] == 0
 
 
 def test_currency_rate_comes_from_selected_snapshot(demo_client):
@@ -101,17 +104,21 @@ def test_currency_rate_comes_from_selected_snapshot(demo_client):
         connection.execute(
             """
             INSERT INTO snapshot_batches (id, as_of_date, status, published_at)
-            VALUES (100, '2026-10-28', 'PUBLISHED', CURRENT_TIMESTAMP)
-            """
+            VALUES (100, %s, 'PUBLISHED', CURRENT_TIMESTAMP)
+            """,
+            (init_demo_db.DEMO_DATE + timedelta(days=3),),
         )
         connection.execute("INSERT INTO fx_rates VALUES (100, 'USD', 100)")
         connection.execute(
             """
             INSERT INTO instrument_parameters
-            SELECT 100, isin, currency, nominal, dirty_quote_percent,
-                   modified_duration, convexity, coupon_type, coupon_payments_per_year
-            FROM instrument_parameters WHERE isin = 'RU000A000032'
-            """
+            SELECT 100, isin, nominal, dirty_quote_percent,
+                   modified_duration, convexity
+            FROM instrument_parameters p
+            JOIN snapshot_batches s ON s.id = p.snapshot_id
+            WHERE p.isin = 'RU000A000032' AND s.as_of_date = %s
+            """,
+            (init_demo_db.DEMO_DATE,),
         )
     response = demo_client.post(
         URL, json={"trades": [{"isin": "RU000A000032", "quantity": 100}]}
@@ -120,3 +127,89 @@ def test_currency_rate_comes_from_selected_snapshot(demo_client):
     data = response.json()
     assert data["snapshot"]["id"] == 100
     assert Decimal(data["results"][0]["position_value"]) == Decimal("9475790")
+
+
+def test_static_terms_are_shared_while_nominal_and_market_data_change(demo_client):
+    with get_connection() as connection:
+        rows = connection.execute(
+            """
+            SELECT s.as_of_date, i.currency, i.coupon_type,
+                   i.coupon_payments_per_year, p.nominal, p.dirty_quote_percent,
+                   p.modified_duration, p.convexity
+            FROM instrument_parameters p
+            JOIN instruments i ON i.isin = p.isin
+            JOIN snapshot_batches s ON s.id = p.snapshot_id
+            WHERE p.isin = 'RU000A000040' AND s.as_of_date <= %s
+            ORDER BY s.as_of_date
+            """,
+            (init_demo_db.BASELINE_DATE,),
+        ).fetchall()
+    assert [str(row["as_of_date"]) for row in rows] == [
+        "2026-10-23", "2026-10-26", "2026-10-27"
+    ]
+    assert [row["nominal"] for row in rows] == [
+        Decimal("1200"), Decimal("1100"), Decimal("1000")
+    ]
+    assert all(
+        (row["currency"], row["coupon_type"], row["coupon_payments_per_year"])
+        == ("RUB", "fixed", 2)
+        for row in rows
+    )
+    assert len({row["dirty_quote_percent"] for row in rows}) == 3
+    assert len({row["modified_duration"] for row in rows}) == 3
+    assert len({row["convexity"] for row in rows}) == 3
+
+
+def test_loading_new_snapshot_does_not_update_instrument_terms(demo_client, monkeypatch):
+    with get_connection() as connection:
+        original = connection.execute("SELECT * FROM instruments ORDER BY isin").fetchall()
+        # Любой UPDATE справочника при добавлении снэпшота должен сломать тест.
+        connection.execute(
+            """
+            CREATE FUNCTION reject_instrument_update() RETURNS trigger AS $$
+            BEGIN
+                RAISE EXCEPTION 'Instrument terms must not be updated';
+            END;
+            $$ LANGUAGE plpgsql;
+            CREATE TRIGGER reject_update BEFORE UPDATE ON instruments
+            FOR EACH ROW EXECUTE FUNCTION reject_instrument_update();
+            """
+        )
+    monkeypatch.setattr(init_demo_db, "DEMO_DATE", init_demo_db.DEMO_DATE + timedelta(days=3))
+    init_demo_db.initialize_demo_database()
+    with get_connection() as connection:
+        assert connection.execute("SELECT * FROM instruments ORDER BY isin").fetchall() == original
+        assert connection.execute("SELECT count(*) AS count FROM snapshot_batches").fetchone()["count"] == 24
+
+
+def test_conflicting_instrument_terms_are_not_overwritten(demo_client, monkeypatch):
+    with get_connection() as connection:
+        connection.execute(
+            "UPDATE instruments SET coupon_payments_per_year = 12 WHERE isin = 'RU000A000016'"
+        )
+    monkeypatch.setattr(init_demo_db, "DEMO_DATE", init_demo_db.DEMO_DATE + timedelta(days=3))
+    with pytest.raises(ValueError, match="RU000A000016: параметры выпуска"):
+        init_demo_db.initialize_demo_database()
+    with get_connection() as connection:
+        row = connection.execute(
+            "SELECT coupon_payments_per_year FROM instruments WHERE isin = 'RU000A000016'"
+        ).fetchone()
+        assert row["coupon_payments_per_year"] == 12
+        assert connection.execute("SELECT count(*) AS count FROM snapshot_batches").fetchone()["count"] == 23
+
+
+def test_missing_fx_is_reported_as_missing_parameter(demo_client):
+    with get_connection() as connection:
+        connection.execute(
+            """
+            DELETE FROM fx_rates f USING snapshot_batches s
+            WHERE f.snapshot_id = s.id AND s.as_of_date = %s AND f.currency = 'USD'
+            """,
+            (init_demo_db.DEMO_DATE,),
+        )
+    data = demo_client.post(
+        URL, json={"trades": [{"isin": "RU000A000032", "quantity": 100}]}
+    ).json()
+    assert data["status"] == "ERROR"
+    assert data["results"][0]["error"]["code"] == "MISSING_INSTRUMENT_PARAMETERS"
+    assert "fx_to_rub" in data["results"][0]["error"]["message"]

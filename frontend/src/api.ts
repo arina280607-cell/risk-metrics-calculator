@@ -30,6 +30,7 @@ export type CalculationResponse = {
   status: 'SUCCESS' | 'PARTIAL_SUCCESS' | 'ERROR'
   results: (TradeSuccess | TradeFailure)[]
   total_value: number | null
+  as_of_date: string | null
 }
 
 const errorMessages: Record<string, string> = {
@@ -192,11 +193,20 @@ export function parseCalculation(
     throw new Error('Сервер вернул несогласованный итог расчёта.')
   }
 
+  const asOfDate = data.snapshot == null ? null : record(data.snapshot).as_of_date
+  if (
+    asOfDate !== null &&
+    (typeof asOfDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(asOfDate))
+  ) {
+    throw new Error('Сервер вернул некорректную дату данных.')
+  }
+
   return {
     calculation_id: data.calculation_id,
     status,
     results,
     total_value: count === 0 ? null : decimal(data.total_value),
+    as_of_date: asOfDate,
   }
 }
 
@@ -207,6 +217,10 @@ function demoCalculation(inputs: TradeInput[]): unknown {
     [-100, { position: '-95000', result: '37.9905' }],
     [-10, { position: '-9500', result: '3.79905' }],
   ])
+  const missingDataByIsin = new Map([
+    ['RU000A000016', 'MISSING_INSTRUMENT_PARAMETERS'],
+    ['RU000A000024', 'PARAMETER_SNAPSHOT_NOT_FOUND'],
+  ])
 
   let totalUnits = 0
 
@@ -214,13 +228,8 @@ function demoCalculation(inputs: TradeInput[]): unknown {
     const fixture = fixtures.get(input.quantity)
 
     const code =
-      input.isin === 'RU000A000016'
-        ? 'MISSING_INSTRUMENT_PARAMETERS'
-        : input.isin !== 'RU000A000008'
-          ? 'INSTRUMENT_NOT_FOUND'
-          : !fixture
-            ? 'DEMO_INPUT_NOT_SUPPORTED'
-            : null
+      missingDataByIsin.get(input.isin) ??
+      (input.isin === 'RU000A000008' ? null : 'INSTRUMENT_NOT_FOUND')
 
     if (code || !fixture) {
       return {
@@ -266,6 +275,7 @@ function demoCalculation(inputs: TradeInput[]): unknown {
           : 'PARTIAL_SUCCESS',
     results,
     total_value: count === 0 ? null : String(totalUnits / 100000),
+    snapshot: { as_of_date: '2026-10-27' },
   }
 }
 

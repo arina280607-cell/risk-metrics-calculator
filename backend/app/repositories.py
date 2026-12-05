@@ -29,17 +29,18 @@ def get_instrument_parameters(
     return connection.execute(
         """
         SELECT
-            p.currency,
+            i.currency,
             p.nominal,
             p.dirty_quote_percent,
             f.rub_per_unit AS fx_to_rub,
             p.modified_duration,
             p.convexity,
-            p.coupon_type,
-            p.coupon_payments_per_year
+            i.coupon_type,
+            i.coupon_payments_per_year
         FROM instrument_parameters p
-        JOIN fx_rates f
-            ON f.snapshot_id = p.snapshot_id AND f.currency = p.currency
+        JOIN instruments i ON i.isin = p.isin
+        LEFT JOIN fx_rates f
+            ON f.snapshot_id = p.snapshot_id AND f.currency = i.currency
         WHERE p.snapshot_id = %s AND p.isin = %s
         """,
         (snapshot_id, isin),

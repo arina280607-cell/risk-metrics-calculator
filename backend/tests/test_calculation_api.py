@@ -21,13 +21,15 @@ def client(postgres_schema):
         with connection:
             connection.cursor().executemany(
                 """
-                INSERT INTO instruments (isin, name)
-                VALUES (%s, %s)
+                INSERT INTO instruments (
+                    isin, name, currency, coupon_type, coupon_payments_per_year
+                )
+                VALUES (%s, %s, %s, %s, %s)
                 """,
                 [
-                    (FIXED_ISIN, "TEST fixed"),
-                    (FLOATING_ISIN, "TEST floating"),
-                    (NO_PARAMETERS_ISIN, "TEST without parameters"),
+                    (FIXED_ISIN, "TEST fixed", "RUB", "fixed", 2),
+                    (FLOATING_ISIN, "TEST floating", "RUB", "floating", 4),
+                    (NO_PARAMETERS_ISIN, "TEST without parameters", None, None, None),
                 ],
             )
 
@@ -49,26 +51,23 @@ def client(postgres_schema):
                 INSERT INTO instrument_parameters (
                     snapshot_id,
                     isin,
-                    currency,
                     nominal,
                     dirty_quote_percent,
                     modified_duration,
-                    convexity,
-                    coupon_type,
-                    coupon_payments_per_year
+                    convexity
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s)
                 """,
                 [
                     (
-                        1, FIXED_ISIN, "RUB",
+                        1, FIXED_ISIN,
                         "1000", "95",
-                        "4", "20", "fixed", 2,
+                        "4", "20",
                     ),
                     (
-                        1, FLOATING_ISIN, "RUB",
+                        1, FLOATING_ISIN,
                         "1000", "95",
-                        None, None, "floating", 4,
+                        None, None,
                     ),
                 ],
             )
@@ -175,7 +174,7 @@ def test_invalid_trade_does_not_break_valid_trade(client):
     assert Decimal(data["total_value"]) == Decimal("-37.9905")
 
 
-def test_latest_published_snapshot_is_used(client):
+def test_all_trades_use_the_same_latest_published_snapshot(client):
     with closing(database.get_connection()) as connection:
         with connection:
             connection.cursor().executemany(
@@ -197,17 +196,13 @@ def test_latest_published_snapshot_is_used(client):
                 INSERT INTO instrument_parameters (
                     snapshot_id,
                     isin,
-                    currency,
                     nominal,
                     dirty_quote_percent,
                     modified_duration,
-                    convexity,
-                    coupon_type,
-                    coupon_payments_per_year
+                    convexity
                 )
                 VALUES (
-                    2, %s, 'RUB', '1000', '100',
-                    '4', '20', 'fixed', 2
+                    2, %s, '1000', '100', '4', '20'
                 )
                 """,
                 (FIXED_ISIN,),
@@ -215,13 +210,18 @@ def test_latest_published_snapshot_is_used(client):
 
     data = send_trades(
         client,
-        [{"isin": FIXED_ISIN, "quantity": 100}],
+        [
+            {"isin": FIXED_ISIN, "quantity": 100},
+            {"isin": FLOATING_ISIN, "quantity": 100},
+        ],
     )
 
-    assert data["status"] == "SUCCESS"
+    assert data["status"] == "PARTIAL_SUCCESS"
     assert data["snapshot"]["id"] == 2
     assert data["snapshot"]["as_of_date"] == "2026-10-28"
     assert Decimal(data["results"][0]["position_value"]) == Decimal("100000")
+    assert data["results"][1]["error"]["code"] == "PARAMETER_SNAPSHOT_NOT_FOUND"
+    assert data["results"][1]["result_value"] is None
     assert Decimal(data["total_value"]) == Decimal("-39.99")
 
 

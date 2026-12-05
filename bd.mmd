@@ -17,14 +17,16 @@ erDiagram
     %% У одного выпуска облигаций могут быть параметры за разные даты.
     instruments ||--o{ instrument_parameters : "имеет параметры по датам"
 
-    %% Курс выбирается по двум полям одновременно - snapshot_id и currency.
-    fx_rates ||--o{ instrument_parameters : "задаёт курс валюты"
+    %% Курс выбирается по дате параметров (snapshot_id) и валюте из instruments.
 
     %% PK - первичный ключ. Несколько полей с PK образуют один составной ключ.
     %% FK - внешний ключ. Он может состоять из одного или нескольких полей.
-    instruments {
+    instruments ["instruments - постоянные данные выпуска, одна запись на ISIN"] {
         varchar(12) isin PK
         text name
+        varchar(3) currency "Валюта выпуска"
+        text coupon_type "fixed или floating"
+        integer coupon_payments_per_year "Количество купонных выплат в год"
     }
 
     %% as_of_date должна быть уникальной, так как данные загружаются раз в сутки за прошлый торговый день.
@@ -42,15 +44,11 @@ erDiagram
     }
 
     %% isin - ссылка на выпуск в instruments
-    %% Внешний ключ (snapshot_id, currency) ссылается на fx_rates.
-    instrument_parameters ["instrument_parameters - данные облигации для расчёта"]{
+    instrument_parameters ["instrument_parameters - изменяемые данные по ISIN и снапшоту"]{
         bigint snapshot_id PK,FK
         varchar(12) isin PK,FK
-        varchar(3) currency FK "Валюта номинала"
-        numeric nominal "Номинал одной облигации в её валюте"
+        numeric nominal "Текущий номинал с учётом амортизации, в валюте выпуска"
         numeric dirty_quote_percent "Котировка с НКД в процентах"
         numeric modified_duration
         numeric convexity
-        text coupon_type "fixed или floating"
-        integer coupon_payments_per_year "Количество купонных выплат в год"
     }

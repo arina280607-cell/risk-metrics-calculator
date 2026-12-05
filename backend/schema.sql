@@ -2,10 +2,14 @@
 
 BEGIN;
 
--- Справочник выпусков облигаций.
+-- Одна запись на ISIN: название и постоянные условия выпуска.
+-- При загрузке нового снапшота существующие записи справочника не обновляются.
 CREATE TABLE instruments (
     isin VARCHAR(12) PRIMARY KEY,
-    name TEXT NOT NULL
+    name TEXT NOT NULL,
+    currency VARCHAR(3),
+    coupon_type TEXT CHECK (coupon_type IN ('fixed', 'floating')),
+    coupon_payments_per_year INTEGER CHECK (coupon_payments_per_year > 0)
 );
 
 -- Один набор данных за торговый день.
@@ -25,23 +29,18 @@ CREATE TABLE fx_rates (
     PRIMARY KEY (snapshot_id, currency)
 );
 
--- Параметры облигации в конкретном наборе данных.
+-- Изменяемые параметры облигации: одна запись на (snapshot_id, isin).
+-- Валюта и условия купона читаются из instruments; курс — из fx_rates
+-- за тот же snapshot_id. Наличие курса проверяет загрузчик до публикации.
 CREATE TABLE instrument_parameters (
     snapshot_id BIGINT NOT NULL REFERENCES snapshot_batches(id),
     isin VARCHAR(12) NOT NULL REFERENCES instruments(isin),
-    currency VARCHAR(3) NOT NULL,
-    nominal NUMERIC NOT NULL CHECK (nominal > 0),
+    nominal NUMERIC NOT NULL CHECK (nominal > 0), -- текущий номинал с учётом амортизации
     dirty_quote_percent NUMERIC NOT NULL CHECK (dirty_quote_percent >= 0),
     modified_duration NUMERIC,
     convexity NUMERIC,
-    coupon_type TEXT NOT NULL CHECK (coupon_type IN ('fixed', 'floating')),
-    coupon_payments_per_year INTEGER CHECK (coupon_payments_per_year > 0),
 
-    PRIMARY KEY (snapshot_id, isin),
-
-    -- Курс берётся из того же набора данных, что и параметры облигации.
-    FOREIGN KEY (snapshot_id, currency)
-        REFERENCES fx_rates(snapshot_id, currency)
+    PRIMARY KEY (snapshot_id, isin)
 );
 
 COMMIT;
