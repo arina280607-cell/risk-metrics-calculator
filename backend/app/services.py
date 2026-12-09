@@ -6,6 +6,7 @@ from pydantic import ValidationError
 
 from app.calculator import calculate_dv01
 from app.database import get_connection
+from app.snapshot_policy import get_snapshot_warning
 from app.repositories import (
     get_instrument_parameters,
     get_latest_snapshot,
@@ -283,4 +284,8 @@ def process_calculation(
         results=results,
         total_value=total_value,
         snapshot=snapshot_info,
+        snapshot_warning=(
+            get_snapshot_warning(snapshot_info.as_of_date)
+            if snapshot_info is not None else None
+        ),
     )

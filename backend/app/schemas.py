@@ -9,9 +9,14 @@ from pydantic_core import PydanticCustomError
 from app.validators import is_valid_isin
 
 
+MAX_TRADES = 1000
+MAX_QUANTITY = 10**12
+
+
 class CalculationRequest(BaseModel):
     trades: list[Any] = Field(
         min_length=1,
+        max_length=MAX_TRADES,
         description="Список сделок для независимого расчёта",
         examples=[
             [
@@ -30,7 +35,7 @@ class TradeInput(BaseModel):
 
     quantity: Decimal = Field(
         allow_inf_nan=False,
-        description="Целое количество облигаций со знаком; ноль допустим",
+        description=f"Целое количество облигаций от {-MAX_QUANTITY} до {MAX_QUANTITY}; ноль допустим",
     )
 
     @field_validator("isin", mode="before")
@@ -89,6 +94,12 @@ class TradeInput(BaseModel):
             raise PydanticCustomError(
                 "INVALID_VALUE",
                 "Количество облигаций должно быть целым числом",
+            )
+
+        if quantity.copy_abs() > MAX_QUANTITY:
+            raise PydanticCustomError(
+                "INVALID_VALUE",
+                f"Модуль количества облигаций не должен превышать {MAX_QUANTITY}",
             )
 
         return quantity
@@ -160,6 +171,10 @@ class CalculationResponse(BaseModel):
     snapshot: SnapshotInfo | None = Field(
         default=None,
         description="Набор данных, выбранный для расчёта",
+    )
+    snapshot_warning: str | None = Field(
+        default=None,
+        description="Предупреждение о дате выбранного снапшота; расчёт не блокируется",
     )
 
 

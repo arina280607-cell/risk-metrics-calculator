@@ -330,3 +330,38 @@ def test_integer_quantity_is_accepted(client, quantity):
 
     expected = Decimal(str(quantity)) * Decimal("-0.02375")
     assert Decimal(data["total_value"]) == expected
+
+
+def test_quantity_limit_does_not_break_other_trades(client):
+    from app.schemas import MAX_QUANTITY
+
+    data = send_trades(client, [
+        {"isin": FIXED_ISIN, "quantity": MAX_QUANTITY + 1},
+        {"isin": FIXED_ISIN, "quantity": -MAX_QUANTITY - 1},
+        {"isin": FLOATING_ISIN, "quantity": 100},
+    ])
+    assert data["status"] == "PARTIAL_SUCCESS"
+    assert [row["status"] for row in data["results"]] == ["ERROR", "ERROR", "SUCCESS"]
+    for row in data["results"][:2]:
+        assert row["error"]["code"] == "VALIDATION_ERROR"
+        assert row["error"]["details"][0]["field"] == "quantity"
+    assert Decimal(data["total_value"]) == Decimal("-2.375")
+
+
+def test_old_snapshot_warns_but_remains_usable(client, monkeypatch):
+    from datetime import date
+
+    from app import services
+    from app.snapshot_policy import get_snapshot_warning
+
+    monkeypatch.setattr(services, "get_snapshot_warning", lambda as_of_date:
+                        get_snapshot_warning(as_of_date, today=date(2026, 12, 9)))
+    data = send_trades(client, [
+        {"isin": FIXED_ISIN, "quantity": 100},
+        {"isin": FLOATING_ISIN, "quantity": 100},
+    ])
+    assert data["status"] == "SUCCESS"
+    assert data["snapshot"]["id"] == 1
+    assert data["snapshot"]["as_of_date"] == "2026-10-27"
+    assert "устаревшими" in data["snapshot_warning"]
+    assert Decimal(data["total_value"]) == Decimal("-40.3655")

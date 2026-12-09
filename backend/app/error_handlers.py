@@ -1,8 +1,26 @@
+import logging
+
+import psycopg
 from fastapi import Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from app.schemas import ApiError, ErrorDetail, ErrorResponse
+from app.schemas import ApiError, ErrorDetail, ErrorResponse, MAX_TRADES
+
+
+logger = logging.getLogger(__name__)
+
+
+async def database_unavailable_handler(
+    request: Request,
+    exc: psycopg.OperationalError | psycopg.InterfaceError,
+) -> JSONResponse:
+    logger.warning("PostgreSQL unavailable", exc_info=exc)
+    response = ErrorResponse(error=ApiError(
+        code="DATABASE_UNAVAILABLE",
+        message="База данных временно недоступна. Повторите попытку позже.",
+    ))
+    return JSONResponse(status_code=503, content=response.model_dump(mode="json"))
 
 
 async def request_validation_handler(
@@ -44,6 +62,10 @@ async def request_validation_handler(
             elif field == "trades" and item["type"] == "too_short":
                 code = "EMPTY_LIST"
                 message = "Добавьте хотя бы одну сделку"
+
+            elif field == "trades" and item["type"] == "too_long":
+                code = "TOO_MANY_TRADES"
+                message = f"Допускается не более {MAX_TRADES} сделок за запрос"
 
             elif item["type"] in (
                 "list_type",

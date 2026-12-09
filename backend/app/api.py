@@ -27,6 +27,10 @@ router = APIRouter(
             "model": ErrorResponse,
             "description": "Некорректная структура запроса",
         },
+        503: {
+            "model": ErrorResponse,
+            "description": "База данных временно недоступна",
+        },
     },
 )
 
