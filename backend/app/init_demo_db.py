@@ -2,6 +2,7 @@ from datetime import date
 
 from app.database import get_connection
 from app.demo_market_data import MARKET_INSTRUMENTS, MARKET_SNAPSHOTS
+from app.snapshot_loader import load_instruments, load_snapshot
 
 
 # Все значения учебные, не являются данными рыночного источника.
@@ -63,105 +64,15 @@ HISTORICAL_SNAPSHOTS = [
 
 
 def initialize_demo_database() -> None:
-    with get_connection() as connection:
-        with connection.cursor() as cursor:
-            cursor.executemany(
-                """
-                INSERT INTO instruments (
-                    isin, name, currency, coupon_type, coupon_payments_per_year
-                ) VALUES (%s, %s, %s, %s, %s)
-                ON CONFLICT (isin) DO NOTHING
-                """,
-                INSTRUMENTS,
-            )
-
-        instruments = connection.execute(
-            """
-            SELECT isin, currency, coupon_type, coupon_payments_per_year
-            FROM instruments
-            WHERE isin = ANY(%s)
-            """,
-            ([isin for isin, *_ in INSTRUMENTS],),
-        ).fetchall()
-        expected = {
-            isin: (currency, coupon_type, frequency)
-            for isin, _, currency, coupon_type, frequency in INSTRUMENTS
-        }
-        for instrument in instruments:
-            isin = instrument["isin"]
-            attributes = (
-                instrument["currency"],
-                instrument["coupon_type"],
-                instrument["coupon_payments_per_year"],
-            )
-            if attributes != expected.get(isin):
-                raise ValueError(
-                    f"{isin}: параметры выпуска в справочнике отличаются от учебных"
-                )
-
-        created = []
+    created = []
+    with get_connection() as connection, connection.transaction():
+        instruments = load_instruments(connection, INSTRUMENTS)
         snapshots = [*HISTORICAL_SNAPSHOTS, (DEMO_DATE, FX_RATES, PARAMETERS)]
         for as_of_date, rates, parameters in snapshots:
-            snapshot = connection.execute(
-                """
-                INSERT INTO snapshot_batches (as_of_date, status)
-                VALUES (%s, 'LOADING')
-                ON CONFLICT (as_of_date) DO NOTHING
-                RETURNING id
-                """,
-                (as_of_date,),
-            ).fetchone()
-            if snapshot is None:
-                continue
-
-            snapshot_id = snapshot["id"]
-            with connection.cursor() as cursor:
-                cursor.executemany(
-                    """
-                    INSERT INTO fx_rates (as_of_date, currency, rub_per_unit)
-                    VALUES (%s, %s, %s)
-                    ON CONFLICT (as_of_date, currency) DO NOTHING
-                    """,
-                    [(as_of_date, *rate) for rate in rates],
-                )
-                cursor.executemany(
-                    """
-                    INSERT INTO instrument_parameters (
-                        snapshot_id, isin, nominal, dirty_quote_percent,
-                        modified_duration, convexity
-                    ) VALUES (%s, %s, %s, %s, %s, %s)
-                    """,
-                    [(snapshot_id, *row) for row in parameters],
-                )
-
-            missing_rate = connection.execute(
-                """
-                SELECT p.isin, i.currency
-                FROM instrument_parameters p
-                JOIN instruments i ON i.isin = p.isin
-                JOIN snapshot_batches s ON s.id = p.snapshot_id
-                LEFT JOIN fx_rates f
-                    ON f.as_of_date = s.as_of_date AND f.currency = i.currency
-                WHERE p.snapshot_id = %s AND f.currency IS NULL
-                ORDER BY p.isin
-                LIMIT 1
-                """,
-                (snapshot_id,),
-            ).fetchone()
-            if missing_rate is not None:
-                raise ValueError(
-                    f"{missing_rate['isin']}: нет курса {missing_rate['currency']} за {as_of_date}"
-                )
-
-            connection.execute(
-                """
-                UPDATE snapshot_batches
-                SET status = 'PUBLISHED', published_at = CURRENT_TIMESTAMP
-                WHERE id = %s
-                """,
-                (snapshot_id,),
-            )
-            created.append((snapshot_id, as_of_date, len(parameters)))
+            result = load_snapshot(connection, as_of_date, rates, parameters, instruments)
+            if result is not None:
+                snapshot_id, count = result
+                created.append((snapshot_id, as_of_date, count))
 
     for snapshot_id, as_of_date, count in created:
         print(f"Создан учебный набор {snapshot_id} за {as_of_date}: параметров {count}.")

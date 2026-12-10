@@ -44,8 +44,8 @@ def test_demo_calculations(demo_client, isin, position, result):
     "isin, code",
     [
         ("RU000A000024", "PARAMETER_SNAPSHOT_NOT_FOUND"),
-        ("RU000A000057", "MISSING_INSTRUMENT_PARAMETERS"),
-        ("RU000A000065", "MISSING_INSTRUMENT_PARAMETERS"),
+        ("RU000A000057", "PARAMETER_SNAPSHOT_NOT_FOUND"),
+        ("RU000A000065", "PARAMETER_SNAPSHOT_NOT_FOUND"),
         ("RU000A000073", "INSTRUMENT_NOT_FOUND"),
     ],
 )
@@ -77,7 +77,7 @@ def test_demo_can_be_loaded_twice(demo_client):
         assert snapshots == original
         assert len(snapshots) == 23
         for table, count in [
-            ("instruments", 67), ("fx_rates", 86), ("instrument_parameters", 1334)
+            ("instruments", 67), ("fx_rates", 86), ("instrument_parameters", 1292)
         ]:
             row = connection.execute(
                 psycopg.sql.SQL("SELECT count(*) AS count FROM {}").format(
@@ -88,8 +88,8 @@ def test_demo_can_be_loaded_twice(demo_client):
 
 
 def test_failed_demo_load_rolls_back(postgres_schema, monkeypatch):
-    monkeypatch.setattr(init_demo_db, "FX_RATES", [("RUB", "1")])
-    with pytest.raises(ValueError, match="RU000A000032: нет курса USD"):
+    monkeypatch.setattr(init_demo_db, "FX_RATES", [("RUB", "1"), ("USD", "0")])
+    with pytest.raises(ValueError, match="Некорректный валютный курс USD"):
         init_demo_db.initialize_demo_database()
 
     with get_connection() as connection:
@@ -188,20 +188,27 @@ def test_loading_new_snapshot_does_not_update_instrument_terms(demo_client, monk
         assert connection.execute("SELECT count(*) AS count FROM snapshot_batches").fetchone()["count"] == 24
 
 
-def test_conflicting_instrument_terms_are_not_overwritten(demo_client, monkeypatch):
+def test_conflicting_instrument_terms_are_not_overwritten(demo_client, monkeypatch, caplog):
     with get_connection() as connection:
         connection.execute(
             "UPDATE instruments SET coupon_payments_per_year = 12 WHERE isin = 'RU000A000016'"
         )
     monkeypatch.setattr(init_demo_db, "DEMO_DATE", init_demo_db.DEMO_DATE + timedelta(days=3))
-    with pytest.raises(ValueError, match="RU000A000016: параметры выпуска"):
-        init_demo_db.initialize_demo_database()
+    init_demo_db.initialize_demo_database()
     with get_connection() as connection:
         row = connection.execute(
             "SELECT coupon_payments_per_year FROM instruments WHERE isin = 'RU000A000016'"
         ).fetchone()
         assert row["coupon_payments_per_year"] == 12
-        assert connection.execute("SELECT count(*) AS count FROM snapshot_batches").fetchone()["count"] == 23
+        assert connection.execute("SELECT count(*) AS count FROM snapshot_batches").fetchone()["count"] == 24
+        assert connection.execute(
+            "SELECT count(*) AS count FROM instrument_parameters p "
+            "JOIN snapshot_batches s ON s.id = p.snapshot_id "
+            "WHERE s.as_of_date = %s AND p.isin = 'RU000A000016'",
+            (init_demo_db.DEMO_DATE,),
+        ).fetchone()["count"] == 0
+    assert "RU000A000016" in caplog.text
+    assert "Параметры выпуска отличаются" in caplog.text
 
 
 def test_missing_fx_is_reported_as_missing_parameter(demo_client):
