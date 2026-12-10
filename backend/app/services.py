@@ -130,13 +130,20 @@ def calculate_trade(
             "Не указано число купонных выплат в год",
         )
 
+    fx_to_rub = read_decimal(parameters, "fx_to_rub")
+    if parameters["fx_as_of_date"] is None:
+        raise TradeCalculationError(
+            "MISSING_INSTRUMENT_PARAMETERS",
+            "Отсутствует дата валютного курса",
+        )
+
     result = calculate_dv01(
         quantity=trade.quantity,
         nominal=read_decimal(parameters, "nominal"),
         dirty_quote_percent=read_decimal(
             parameters, "dirty_quote_percent"
         ),
-        fx=read_decimal(parameters, "fx_to_rub"),
+        fx=fx_to_rub,
         modified_duration=(
             None
             if is_floating
@@ -157,6 +164,9 @@ def calculate_trade(
         index=index,
         isin=trade.isin,
         quantity=trade.quantity,
+        currency=parameters["currency"],
+        fx_to_rub=fx_to_rub,
+        fx_as_of_date=parameters["fx_as_of_date"],
         position_value=result.position_value,
         result_value=result.result_value,
         duration_used=result.duration_used,
@@ -206,6 +216,7 @@ def process_calculation(
         isins = sorted({trade.isin for _, trade in validated_trades})
         parameters_by_isin = get_instrument_parameters_batch(
             connection, snapshot_id, isins,
+            snapshot_date=snapshot_info.as_of_date if snapshot_info is not None else None,
         )
 
         for index, trade in validated_trades:

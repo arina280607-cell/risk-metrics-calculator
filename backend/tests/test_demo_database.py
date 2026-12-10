@@ -99,7 +99,7 @@ def test_failed_demo_load_rolls_back(postgres_schema, monkeypatch):
         assert connection.execute("SELECT count(*) AS count FROM fx_rates").fetchone()["count"] == 0
 
 
-def test_currency_rate_comes_from_selected_snapshot_date(demo_client):
+def test_latest_currency_rate_is_returned_with_its_date(demo_client):
     with get_connection() as connection:
         connection.execute(
             """
@@ -130,6 +130,9 @@ def test_currency_rate_comes_from_selected_snapshot_date(demo_client):
     data = response.json()
     assert data["snapshot"]["id"] == 100
     assert Decimal(data["results"][0]["position_value"]) == Decimal("9475790")
+    assert data["results"][0]["currency"] == "USD"
+    assert data["results"][0]["fx_to_rub"] == "100"
+    assert data["results"][0]["fx_as_of_date"] == str(init_demo_db.DEMO_DATE + timedelta(days=3))
 
 
 def test_static_terms_are_shared_while_nominal_and_market_data_change(demo_client):
@@ -206,9 +209,8 @@ def test_missing_fx_is_reported_as_missing_parameter(demo_client):
         connection.execute(
             """
             DELETE FROM fx_rates
-            WHERE as_of_date = %s AND currency = 'USD'
+            WHERE currency = 'USD'
             """,
-            (init_demo_db.DEMO_DATE,),
         )
     data = demo_client.post(
         URL, json={"trades": [{"isin": "RU000A000032", "quantity": 100}]}
@@ -232,8 +234,82 @@ def test_rates_can_be_added_without_creating_a_snapshot(demo_client):
         URL, json={"trades": [{"isin": "RU000A000032", "quantity": 100}]}
     ).json()
     assert data["snapshot"]["as_of_date"] == str(init_demo_db.DEMO_DATE)
-    # Более свежий независимый курс не меняет исторический расчёт.
+    # Курс новее выбранного снапшота сохраняется, но не используется в его расчёте.
     assert Decimal(data["results"][0]["position_value"]) == Decimal("8528211")
+    assert Decimal(data["results"][0]["fx_to_rub"]) == Decimal("90")
+    assert data["results"][0]["fx_as_of_date"] == str(init_demo_db.DEMO_DATE)
+
+
+def test_previous_rate_is_used_when_no_update_arrived(demo_client):
+    with get_connection() as connection:
+        connection.execute(
+            "DELETE FROM fx_rates WHERE as_of_date = %s AND currency = 'USD'",
+            (init_demo_db.DEMO_DATE,),
+        )
+        expected = connection.execute(
+            "SELECT as_of_date, rub_per_unit FROM fx_rates WHERE currency = 'USD' "
+            "ORDER BY as_of_date DESC LIMIT 1"
+        ).fetchone()
+    data = demo_client.post(
+        URL, json={"trades": [{"isin": "RU000A000032", "quantity": 100}]}
+    ).json()
+    assert data["status"] == "SUCCESS"
+    assert data["results"][0]["fx_as_of_date"] == str(expected["as_of_date"])
+    assert Decimal(data["results"][0]["fx_to_rub"]) == expected["rub_per_unit"]
+    assert Decimal(data["results"][0]["position_value"]) == Decimal("94757.9") * expected["rub_per_unit"]
+
+
+def test_each_currency_uses_snapshot_or_nearest_preceding_rate(demo_client):
+    snapshot_date = init_demo_db.DEMO_DATE
+    rates = [
+        (snapshot_date, "USD", "101"),
+        (snapshot_date - timedelta(days=1), "USD", "100"),
+        (snapshot_date - timedelta(days=1), "EUR", "110"),
+        (snapshot_date - timedelta(days=3), "EUR", "109"),
+        (snapshot_date - timedelta(days=2), "CNY", "13"),
+        (snapshot_date, "RUB", "1"),
+        (snapshot_date + timedelta(days=1), "USD", "999"),
+        (snapshot_date + timedelta(days=1), "EUR", "999"),
+    ]
+    with get_connection() as connection:
+        connection.execute("DELETE FROM fx_rates")
+        connection.cursor().executemany(
+            "INSERT INTO fx_rates (as_of_date, currency, rub_per_unit) VALUES (%s, %s, %s)",
+            rates,
+        )
+    isins = ["RU000A000032"] + [
+        next(isin for isin, _, cur, *_ in init_demo_db.INSTRUMENTS if cur == currency)
+        for currency in ("EUR", "CNY", "RUB")
+    ]
+    data = demo_client.post(URL, json={
+        "trades": [{"isin": isin, "quantity": 100} for isin in isins],
+    }).json()
+    assert data["status"] == "SUCCESS"
+    assert data["snapshot"]["as_of_date"] == str(init_demo_db.DEMO_DATE)
+    expected = {
+        "USD": ("101", snapshot_date),
+        "EUR": ("110", snapshot_date - timedelta(days=1)),
+        "CNY": ("13", snapshot_date - timedelta(days=2)),
+        "RUB": ("1", init_demo_db.DEMO_DATE),
+    }
+    for row in data["results"]:
+        rate, day = expected[row["currency"]]
+        assert Decimal(row["fx_to_rub"]) == Decimal(rate)
+        assert row["fx_as_of_date"] == str(day)
+
+
+def test_only_rates_after_snapshot_are_treated_as_missing(demo_client):
+    with get_connection() as connection:
+        connection.execute("DELETE FROM fx_rates WHERE currency = 'USD'")
+        connection.execute(
+            "INSERT INTO fx_rates (as_of_date, currency, rub_per_unit) VALUES (%s, 'USD', 999)",
+            (init_demo_db.DEMO_DATE + timedelta(days=1),),
+        )
+    data = demo_client.post(
+        URL, json={"trades": [{"isin": "RU000A000032", "quantity": 100}]}
+    ).json()
+    assert data["status"] == "ERROR"
+    assert data["results"][0]["error"]["code"] == "MISSING_INSTRUMENT_PARAMETERS"
 
 
 def test_existing_independent_rates_are_not_overwritten(demo_client, monkeypatch):

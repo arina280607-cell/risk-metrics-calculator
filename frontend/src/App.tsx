@@ -553,6 +553,14 @@ function App() {
                           </span>
 
                           <span>
+                            Курс: 1 {trade.result.currency} ={' '}
+                            {trade.result.fx_to_rub.toLocaleString('ru-RU', {
+                              maximumSignificantDigits: 12,
+                            })} ₽ на{' '}
+                            {trade.result.fx_as_of_date.split('-').reverse().join('.')}
+                          </span>
+
+                          <span>
                             DV01:{' '}
                             <strong>
                               {money.format(
@@ -635,7 +643,7 @@ function App() {
 
           {summary.snapshotDate && (
             <p className="summary-description">
-              Дата данных: {summary.snapshotDate}
+              Дата параметров облигаций: {summary.snapshotDate}
             </p>
           )}
 

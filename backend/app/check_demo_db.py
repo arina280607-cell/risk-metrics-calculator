@@ -40,6 +40,7 @@ def main() -> None:
 
         parameters_by_isin = get_instrument_parameters_batch(
             connection, snapshot["id"], [isin for isin, *_ in INSTRUMENTS],
+            snapshot_date=snapshot["as_of_date"],
         )
         for isin, name, *_ in INSTRUMENTS:
             parameters = parameters_by_isin.get(isin)
@@ -54,6 +55,7 @@ def main() -> None:
             print("Тип купона:", parameters["coupon_type"])
             print("Валюта:", parameters["currency"])
             print("Курс к рублю:", parameters["fx_to_rub"])
+            print("Дата курса:", parameters["fx_as_of_date"])
             print("Номинал:", Decimal(parameters["nominal"]))
             print(
                 "Котировка с НКД, %:",

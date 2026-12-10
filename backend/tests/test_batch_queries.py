@@ -30,6 +30,7 @@ def parameters(isin, **changes):
         "nominal": Decimal("1000"),
         "dirty_quote_percent": Decimal("95"),
         "fx_to_rub": Decimal("1"),
+        "fx_as_of_date": date(2026, 12, 3),
         "modified_duration": Decimal("4"),
         "convexity": Decimal("20"),
         "coupon_type": "fixed",
@@ -65,7 +66,10 @@ def test_two_queries_for_any_number_of_duplicate_isins(monkeypatch, count):
     assert data.total_value == Decimal("-37.9905") * count
     assert connection.execute.call_count == 2
     # Только один ISIN в параметрах единственного пакетного запроса.
-    assert connection.execute.call_args.args[1] == (17, [FIXED])
+    assert connection.execute.call_args.args[1] == (SNAPSHOT["as_of_date"], 17, [FIXED])
+    assert data.results[0].currency == "RUB"
+    assert data.results[0].fx_to_rub == Decimal("1")
+    assert data.results[0].fx_as_of_date == date(2026, 12, 3)
     assert connection.isolation_level == IsolationLevel.REPEATABLE_READ
     assert connection.read_only is True
 
@@ -89,7 +93,7 @@ def test_batch_preserves_order_errors_and_independent_quantities(monkeypatch):
     ]))
     assert connection.execute.call_count == 2
     assert connection.execute.call_args.args[1] == (
-        17, sorted([FIXED, FLOATING, NO_PARAMETERS, NO_FX, UNKNOWN]),
+        SNAPSHOT["as_of_date"], 17, sorted([FIXED, FLOATING, NO_PARAMETERS, NO_FX, UNKNOWN]),
     )
     assert [row.index for row in data.results] == list(range(8))
     assert [row.status for row in data.results] == [
@@ -121,7 +125,43 @@ def test_no_snapshot_still_distinguishes_existing_and_unknown_isins(monkeypatch)
         {"isin": UNKNOWN, "quantity": 100},
     ]))
     assert connection.execute.call_count == 2
+    assert connection.execute.call_args.args[1] == (None, None, [FIXED, UNKNOWN])
     assert data.snapshot is None
     assert [row.error.code for row in data.results] == [
         "PARAMETER_SNAPSHOT_NOT_FOUND", "INSTRUMENT_NOT_FOUND",
     ]
+
+
+def test_fx_metadata_is_serialized_with_its_own_date(monkeypatch):
+    database(monkeypatch, [parameters(FIXED, currency="USD", fx_to_rub=Decimal("92.123456789"))])
+    data = services.process_calculation(CalculationRequest(trades=[
+        {"isin": FIXED, "quantity": 100},
+    ])).model_dump(mode="json")
+    assert data["snapshot"]["as_of_date"] == "2026-12-04"
+    assert data["results"][0]["currency"] == "USD"
+    assert data["results"][0]["fx_to_rub"] == "92.123456789"
+    assert data["results"][0]["fx_as_of_date"] == "2026-12-03"
+
+
+def test_missing_fx_date_is_an_individual_trade_error(monkeypatch):
+    database(monkeypatch, [parameters(FIXED), parameters(FLOATING, fx_as_of_date=None)])
+    data = services.process_calculation(CalculationRequest(trades=[
+        {"isin": FIXED, "quantity": 100},
+        {"isin": FLOATING, "quantity": 100},
+    ]))
+    assert data.status == "PARTIAL_SUCCESS"
+    assert data.results[1].error.code == "MISSING_INSTRUMENT_PARAMETERS"
+
+
+@pytest.mark.parametrize("snapshot_date", [date(2026, 10, 27), date(2026, 12, 4)])
+def test_fx_cutoff_is_the_selected_snapshot_date(monkeypatch, snapshot_date):
+    connection = database(
+        monkeypatch, [parameters(FIXED, fx_as_of_date=snapshot_date)],
+        snapshot={**SNAPSHOT, "as_of_date": snapshot_date},
+    )
+    data = services.process_calculation(CalculationRequest(trades=[
+        {"isin": FIXED, "quantity": 100},
+    ]))
+    assert connection.execute.call_args.args[1] == (snapshot_date, 17, [FIXED])
+    assert data.snapshot.as_of_date == snapshot_date
+    assert data.results[0].fx_as_of_date == snapshot_date

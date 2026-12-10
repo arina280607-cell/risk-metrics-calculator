@@ -12,6 +12,9 @@ export type TradeSuccess = {
   status: 'SUCCESS'
   isin: string
   quantity: number
+  currency: string
+  fx_to_rub: number
+  fx_as_of_date: string
   position_value: number
   result_value: number
   duration_used: number
@@ -164,11 +167,25 @@ export function parseCalculation(
         throw new Error('Результат сервера относится к другой сделке.')
       }
 
+      const fxToRub = decimal(row.fx_to_rub)
+      if (
+        typeof row.currency !== 'string' ||
+        !/^[A-Z]{3}$/.test(row.currency) ||
+        fxToRub <= 0 ||
+        typeof row.fx_as_of_date !== 'string' ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(row.fx_as_of_date)
+      ) {
+        throw new Error('Сервер вернул некорректный валютный курс или его дату.')
+      }
+
       return {
         index,
         status: 'SUCCESS',
         isin: row.isin,
         quantity: decimal(row.quantity),
+        currency: row.currency,
+        fx_to_rub: fxToRub,
+        fx_as_of_date: row.fx_as_of_date,
         position_value: decimal(row.position_value),
         result_value: decimal(row.result_value),
         duration_used: decimal(row.duration_used),
@@ -251,6 +268,9 @@ function demoCalculation(inputs: TradeInput[]): unknown {
       index,
       status: 'SUCCESS',
       ...input,
+      currency: 'RUB',
+      fx_to_rub: '1',
+      fx_as_of_date: '2026-10-27',
       position_value: fixture.position,
       result_value: fixture.result,
       duration_used: '4',

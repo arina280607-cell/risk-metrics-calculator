@@ -31,7 +31,7 @@ CREATE TABLE fx_rates (
 
 -- Изменяемые параметры облигации: одна запись на (snapshot_id, isin).
 -- Валюта и условия купона читаются из instruments; курс — из fx_rates
--- за дату снапшота. Наличие курса проверяет загрузчик до публикации.
+-- за дату снапшота либо ближайшую более раннюю дату для каждой валюты.
 CREATE TABLE instrument_parameters (
     snapshot_id BIGINT NOT NULL REFERENCES snapshot_batches(id),
     isin VARCHAR(12) NOT NULL REFERENCES instruments(isin),

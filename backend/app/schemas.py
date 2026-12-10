@@ -122,6 +122,12 @@ class TradeSuccess(BaseModel):
 
     isin: str
     quantity: Decimal
+    currency: str = Field(description="Валюта номинала облигации")
+    fx_to_rub: Decimal = Field(
+        gt=0, allow_inf_nan=False,
+        description="Использованный курс: рублей за одну единицу валюты",
+    )
+    fx_as_of_date: date = Field(description="Фактическая дата использованного курса")
 
     position_value: Decimal = Field(allow_inf_nan=False)
     result_value: Decimal = Field(allow_inf_nan=False)
