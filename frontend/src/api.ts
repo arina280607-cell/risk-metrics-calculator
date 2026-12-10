@@ -1,7 +1,8 @@
+const environment = import.meta.env ?? {}
 export const DEMO_MODE =
-  import.meta.env.DEV && import.meta.env.VITE_DEMO_MODE === 'true'
+  environment.DEV && environment.VITE_DEMO_MODE === 'true'
 
-const API_URL = (import.meta.env.VITE_API_URL ?? '').trim().replace(/\/$/, '')
+const API_URL = (environment.VITE_API_URL ?? '').trim().replace(/\/$/, '')
 
 export type TradeInput = { isin: string; quantity: number }
 export type FieldError = { field: string; code: string; message: string }
@@ -15,6 +16,7 @@ export type TradeSuccess = {
   currency: string
   fx_to_rub: number
   fx_as_of_date: string
+  as_of_date: string | null
   position_value: number
   result_value: number
   duration_used: number
@@ -34,6 +36,36 @@ export type CalculationResponse = {
   results: (TradeSuccess | TradeFailure)[]
   total_value: number | null
   as_of_date: string | null
+  snapshot_warning: string | null
+}
+
+export type CurrencyWarning = {
+  currency: string
+  rate: number
+  date: string
+}
+
+export function formatDataDate(value: string): string {
+  return value.split('-').reverse().join('.')
+}
+
+export function usesOlderCurrencyRate(result: TradeSuccess): boolean {
+  return result.currency !== 'RUB' && result.as_of_date !== null &&
+    result.fx_as_of_date < result.as_of_date
+}
+
+export function currencyWarnings(results: CalculationResponse['results']): CurrencyWarning[] {
+  const warnings = new Map<string, CurrencyWarning>()
+  for (const result of results) {
+    if (result.status !== 'SUCCESS' || !usesOlderCurrencyRate(result)) continue
+    const key = `${result.currency}:${result.fx_as_of_date}:${result.fx_to_rub}`
+    warnings.set(key, {
+      currency: result.currency,
+      rate: result.fx_to_rub,
+      date: result.fx_as_of_date,
+    })
+  }
+  return [...warnings.values()]
 }
 
 const errorMessages: Record<string, string> = {
@@ -88,6 +120,17 @@ function decimal(value: unknown): number {
   return Number(value)
 }
 
+function dataDate(value: unknown): string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    throw new Error('Сервер вернул некорректную дату данных.')
+  }
+  const parsed = new Date(`${value}T00:00:00Z`)
+  if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) {
+    throw new Error('Сервер вернул некорректную дату данных.')
+  }
+  return value
+}
+
 function parseError(value: unknown): ApiError {
   const data = record(value)
 
@@ -135,6 +178,13 @@ export function parseCalculation(
     throw new Error('Ответ сервера не соответствует запросу DV01.')
   }
 
+  const asOfDate = data.snapshot == null
+    ? null
+    : dataDate(record(data.snapshot).as_of_date)
+  if (data.snapshot_warning != null && typeof data.snapshot_warning !== 'string') {
+    throw new Error('Сервер вернул некорректное предупреждение о дате данных.')
+  }
+
   const seen = new Set<number>()
 
   const results = data.results
@@ -172,10 +222,13 @@ export function parseCalculation(
         typeof row.currency !== 'string' ||
         !/^[A-Z]{3}$/.test(row.currency) ||
         fxToRub <= 0 ||
-        typeof row.fx_as_of_date !== 'string' ||
-        !/^\d{4}-\d{2}-\d{2}$/.test(row.fx_as_of_date)
+        typeof row.fx_as_of_date !== 'string'
       ) {
         throw new Error('Сервер вернул некорректный валютный курс или его дату.')
+      }
+      const fxDate = dataDate(row.fx_as_of_date)
+      if (asOfDate !== null && fxDate > asOfDate) {
+        throw new Error('Дата валютного курса позже даты параметров облигаций.')
       }
 
       return {
@@ -185,7 +238,8 @@ export function parseCalculation(
         quantity: decimal(row.quantity),
         currency: row.currency,
         fx_to_rub: fxToRub,
-        fx_as_of_date: row.fx_as_of_date,
+        fx_as_of_date: fxDate,
+        as_of_date: asOfDate,
         position_value: decimal(row.position_value),
         result_value: decimal(row.result_value),
         duration_used: decimal(row.duration_used),
@@ -210,20 +264,15 @@ export function parseCalculation(
     throw new Error('Сервер вернул несогласованный итог расчёта.')
   }
 
-  const asOfDate = data.snapshot == null ? null : record(data.snapshot).as_of_date
-  if (
-    asOfDate !== null &&
-    (typeof asOfDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(asOfDate))
-  ) {
-    throw new Error('Сервер вернул некорректную дату данных.')
-  }
-
   return {
     calculation_id: data.calculation_id,
     status,
     results,
     total_value: count === 0 ? null : decimal(data.total_value),
     as_of_date: asOfDate,
+    snapshot_warning: typeof data.snapshot_warning === 'string'
+      ? data.snapshot_warning.trim() || null
+      : null,
   }
 }
 

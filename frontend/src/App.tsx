@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
-import { DEMO_MODE, errorMessage, isValidIsin, requestCalculation } from './api'
-import type { TradeInput, TradeSuccess } from './api'
+import { currencyWarnings, DEMO_MODE, errorMessage, formatDataDate, isValidIsin, requestCalculation, usesOlderCurrencyRate } from './api'
+import type { CurrencyWarning, TradeInput, TradeSuccess } from './api'
 import './App.css'
 
 type FieldErrors = { isin?: string; quantity?: string }
@@ -20,6 +20,8 @@ type Summary = {
   total: number | null
   message: string
   snapshotDate?: string
+  snapshotWarning?: string | null
+  currencyWarnings?: CurrencyWarning[]
 }
 
 const initialSummary: Summary = {
@@ -217,7 +219,7 @@ function App() {
       const response = await requestCalculation(
         valid.map((item) => item.input),
       )
-      const snapshotDate = response.as_of_date?.split('-').reverse().join('.')
+      const snapshotDate = response.as_of_date ? formatDataDate(response.as_of_date) : undefined
 
       // index в ответе относится к отправленному массиву.
       const byId = new Map(
@@ -259,7 +261,7 @@ function App() {
             result: null,
             error:
               row.error.code === 'PARAMETER_SNAPSHOT_NOT_FOUND' && snapshotDate
-                ? `На ${snapshotDate} нет данных по этой облигации. Сделка не включена в итог.`
+                ? `Нет актуальных параметров облигации на ${snapshotDate}. Сделка не рассчитана и не включена в общий итог.`
                 : errorMessage(row.error),
             fieldErrors,
           }
@@ -279,6 +281,8 @@ function App() {
               : 'partial',
         total: response.total_value,
         snapshotDate,
+        snapshotWarning: response.snapshot_warning,
+        currencyWarnings: currencyWarnings(response.results),
         message:
           successful === 0
             ? 'Не удалось рассчитать сделки. Причины указаны в карточках.'
@@ -350,6 +354,9 @@ function App() {
         <h1>Расчёт риск-метрики</h1>
         <p className="page-description">
           Оцените риск предполагаемых сделок до их совершения
+        </p>
+        <p className="data-source-note">
+          Параметры облигаций и курсы валют — синтетические учебные данные.
         </p>
       </header>
 
@@ -552,13 +559,20 @@ function App() {
                             </b>
                           </span>
 
-                          <span>
-                            Курс: 1 {trade.result.currency} ={' '}
-                            {trade.result.fx_to_rub.toLocaleString('ru-RU', {
-                              maximumSignificantDigits: 12,
-                            })} ₽ на{' '}
-                            {trade.result.fx_as_of_date.split('-').reverse().join('.')}
-                          </span>
+                          {trade.result.as_of_date && (
+                            <span>
+                              Дата параметров: {formatDataDate(trade.result.as_of_date)}
+                            </span>
+                          )}
+
+                          {trade.result.currency !== 'RUB' && (
+                            <span>
+                              Курс: 1 {trade.result.currency} ={' '}
+                              {trade.result.fx_to_rub.toLocaleString('ru-RU', {
+                                maximumSignificantDigits: 12,
+                              })} ₽ за {formatDataDate(trade.result.fx_as_of_date)}
+                            </span>
+                          )}
 
                           <span>
                             DV01:{' '}
@@ -568,6 +582,16 @@ function App() {
                               )}
                             </strong>
                           </span>
+                          {usesOlderCurrencyRate(trade.result) && (
+                            <span className="currency-warning">
+                              <Icon name="warning" />
+                              <span>
+                                Использован более ранний курс {trade.result.currency} за{' '}
+                                {formatDataDate(trade.result.fx_as_of_date)}.
+                                {' '}Результат включён в общий итог.
+                              </span>
+                            </span>
+                          )}
                         </div>
                       )}
                   </div>
@@ -626,7 +650,10 @@ function App() {
           aria-atomic="true"
         >
           <h3 className="summary-status">
-            {titles[summary.state]}
+            {summary.state === 'success' &&
+              (summary.snapshotWarning || summary.currencyWarnings?.length)
+              ? 'Расчёт выполнен с предупреждениями'
+              : titles[summary.state]}
           </h3>
 
           <div className="summary-value">
@@ -650,6 +677,36 @@ function App() {
           <p className="summary-description">
             {summary.message}
           </p>
+
+          {summary.snapshotWarning && (
+            <div className="data-warning">
+              <Icon name="warning" />
+              <div>
+                <strong>Предупреждение о дате параметров</strong>
+                <p>{summary.snapshotWarning}</p>
+              </div>
+            </div>
+          )}
+
+          {!!summary.currencyWarnings?.length && (
+            <div className="data-warning">
+              <Icon name="warning" />
+              <div>
+                <strong>Использованы более ранние курсы валют</strong>
+                <ul>
+                  {summary.currencyWarnings.map((warning) => (
+                    <li key={`${warning.currency}:${warning.date}:${warning.rate}`}>
+                      {warning.currency} — {formatDataDate(warning.date)}, 1{' '}
+                      {warning.currency} = {warning.rate.toLocaleString('ru-RU', {
+                        maximumSignificantDigits: 12,
+                      })} ₽.
+                    </li>
+                  ))}
+                </ul>
+                <p>Сделки с этими курсами включены в общий итог.</p>
+              </div>
+            </div>
+          )}
 
           {summary.total !== null && (
             <p className="metric-hint">
