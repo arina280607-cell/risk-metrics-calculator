@@ -118,10 +118,11 @@ def initialize_demo_database() -> None:
             with connection.cursor() as cursor:
                 cursor.executemany(
                     """
-                    INSERT INTO fx_rates (snapshot_id, currency, rub_per_unit)
+                    INSERT INTO fx_rates (as_of_date, currency, rub_per_unit)
                     VALUES (%s, %s, %s)
+                    ON CONFLICT (as_of_date, currency) DO NOTHING
                     """,
-                    [(snapshot_id, *rate) for rate in rates],
+                    [(as_of_date, *rate) for rate in rates],
                 )
                 cursor.executemany(
                     """
@@ -138,9 +139,10 @@ def initialize_demo_database() -> None:
                 SELECT p.isin, i.currency
                 FROM instrument_parameters p
                 JOIN instruments i ON i.isin = p.isin
+                JOIN snapshot_batches s ON s.id = p.snapshot_id
                 LEFT JOIN fx_rates f
-                    ON f.snapshot_id = p.snapshot_id AND f.currency = i.currency
-                WHERE p.snapshot_id = %s AND f.snapshot_id IS NULL
+                    ON f.as_of_date = s.as_of_date AND f.currency = i.currency
+                WHERE p.snapshot_id = %s AND f.currency IS NULL
                 ORDER BY p.isin
                 LIMIT 1
                 """,

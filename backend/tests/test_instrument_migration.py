@@ -18,6 +18,13 @@ def legacy_database(postgres_schema):
     with get_connection() as connection:
         connection.execute(
             """
+            DROP TABLE fx_rates;
+            CREATE TABLE fx_rates (
+                snapshot_id BIGINT NOT NULL REFERENCES snapshot_batches(id),
+                currency VARCHAR(3) NOT NULL,
+                rub_per_unit NUMERIC NOT NULL CHECK (rub_per_unit > 0),
+                PRIMARY KEY (snapshot_id, currency)
+            );
             ALTER TABLE instruments
                 DROP COLUMN currency,
                 DROP COLUMN coupon_type,
@@ -38,7 +45,7 @@ def legacy_database(postgres_schema):
             VALUES
                 (1, '2026-10-26', 'PUBLISHED', CURRENT_TIMESTAMP),
                 (2, '2026-10-27', 'PUBLISHED', CURRENT_TIMESTAMP);
-            INSERT INTO fx_rates VALUES
+            INSERT INTO fx_rates (snapshot_id, currency, rub_per_unit) VALUES
                 (1, 'RUB', 1), (2, 'RUB', 1), (2, 'USD', 90);
             INSERT INTO instrument_parameters (
                 snapshot_id, isin, nominal, dirty_quote_percent,

@@ -3,9 +3,8 @@ from decimal import Decimal
 from app.database import get_connection
 from app.init_demo_db import INSTRUMENTS
 from app.repositories import (
-    get_instrument_parameters,
+    get_instrument_parameters_batch,
     get_latest_snapshot,
-    instrument_exists,
 )
 
 
@@ -22,7 +21,7 @@ def main() -> None:
                    (SELECT count(*) FROM instrument_parameters p
                     WHERE p.snapshot_id = s.id) AS parameter_count,
                    (SELECT count(*) FROM fx_rates f
-                    WHERE f.snapshot_id = s.id) AS rate_count
+                    WHERE f.as_of_date = s.as_of_date) AS rate_count
             FROM snapshot_batches s
             ORDER BY s.as_of_date
             """
@@ -39,19 +38,16 @@ def main() -> None:
             snapshot["published_at"],
         )
 
+        parameters_by_isin = get_instrument_parameters_batch(
+            connection, snapshot["id"], [isin for isin, *_ in INSTRUMENTS],
+        )
         for isin, name, *_ in INSTRUMENTS:
-            exists = instrument_exists(connection, isin)
-
-            parameters = get_instrument_parameters(
-                connection,
-                snapshot["id"],
-                isin,
-            )
+            parameters = parameters_by_isin.get(isin)
 
             print(f"\n{isin} — {name}")
-            print("Инструмент существует:", exists)
+            print("Инструмент существует:", parameters is not None)
 
-            if parameters is None:
+            if parameters is None or parameters["parameter_snapshot_id"] is None:
                 print("Параметры отсутствуют")
                 continue
 

@@ -43,7 +43,7 @@ def client(postgres_schema):
             )
 
             connection.execute(
-                "INSERT INTO fx_rates VALUES (1, 'RUB', 1)"
+                "INSERT INTO fx_rates (as_of_date, currency, rub_per_unit) VALUES ('2026-10-27', 'RUB', 1)"
             )
 
             connection.cursor().executemany(
@@ -189,7 +189,7 @@ def test_all_trades_use_the_same_latest_published_snapshot(client):
                 ],
             )
 
-            connection.execute("INSERT INTO fx_rates VALUES (2, 'RUB', 1)")
+            connection.execute("INSERT INTO fx_rates (as_of_date, currency, rub_per_unit) VALUES ('2026-10-28', 'RUB', 1)")
 
             connection.execute(
                 """

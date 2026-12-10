@@ -13,22 +13,20 @@ def get_latest_snapshot(connection: Connection) -> dict | None:
     ).fetchone()
 
 
-def instrument_exists(connection: Connection, isin: str) -> bool:
-    row = connection.execute(
-        "SELECT 1 FROM instruments WHERE isin = %s",
-        (isin,),
-    ).fetchone()
-    return row is not None
-
-
-def get_instrument_parameters(
+def get_instrument_parameters_batch(
     connection: Connection,
-    snapshot_id: int,
-    isin: str,
-) -> dict | None:
-    return connection.execute(
+    snapshot_id: int | None,
+    isins: list[str],
+) -> dict[str, dict]:
+    """Один запрос на уникальные ISIN, включая инструменты без параметров."""
+    if not isins:
+        return {}
+
+    rows = connection.execute(
         """
         SELECT
+            i.isin,
+            p.snapshot_id AS parameter_snapshot_id,
             i.currency,
             p.nominal,
             p.dirty_quote_percent,
@@ -37,11 +35,14 @@ def get_instrument_parameters(
             p.convexity,
             i.coupon_type,
             i.coupon_payments_per_year
-        FROM instrument_parameters p
-        JOIN instruments i ON i.isin = p.isin
+        FROM instruments i
+        LEFT JOIN instrument_parameters p
+            ON p.isin = i.isin AND p.snapshot_id = %s
+        LEFT JOIN snapshot_batches s ON s.id = p.snapshot_id
         LEFT JOIN fx_rates f
-            ON f.snapshot_id = p.snapshot_id AND f.currency = i.currency
-        WHERE p.snapshot_id = %s AND p.isin = %s
+            ON f.as_of_date = s.as_of_date AND f.currency = i.currency
+        WHERE i.isin = ANY(%s)
         """,
-        (snapshot_id, isin),
-    ).fetchone()
+        (snapshot_id, isins),
+    ).fetchall()
+    return {row["isin"]: row for row in rows}

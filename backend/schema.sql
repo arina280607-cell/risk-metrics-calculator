@@ -20,18 +20,18 @@ CREATE TABLE snapshot_batches (
     published_at TIMESTAMPTZ
 );
 
--- Курсы к рублю за ту же дату. Для RUB записывается курс 1.
+-- Независимая история курсов по датам. Для RUB записывается курс 1.
 CREATE TABLE fx_rates (
-    snapshot_id BIGINT NOT NULL REFERENCES snapshot_batches(id),
+    as_of_date DATE NOT NULL,
     currency VARCHAR(3) NOT NULL,
     rub_per_unit NUMERIC NOT NULL CHECK (rub_per_unit > 0),
 
-    PRIMARY KEY (snapshot_id, currency)
+    PRIMARY KEY (as_of_date, currency)
 );
 
 -- Изменяемые параметры облигации: одна запись на (snapshot_id, isin).
 -- Валюта и условия купона читаются из instruments; курс — из fx_rates
--- за тот же snapshot_id. Наличие курса проверяет загрузчик до публикации.
+-- за дату снапшота. Наличие курса проверяет загрузчик до публикации.
 CREATE TABLE instrument_parameters (
     snapshot_id BIGINT NOT NULL REFERENCES snapshot_batches(id),
     isin VARCHAR(12) NOT NULL REFERENCES instruments(isin),

@@ -1,16 +1,15 @@
 from decimal import Decimal, DecimalException
 from uuid import uuid4
 
-from psycopg import Connection, IsolationLevel
+from psycopg import IsolationLevel
 from pydantic import ValidationError
 
 from app.calculator import calculate_dv01
 from app.database import get_connection
 from app.snapshot_policy import get_snapshot_warning
 from app.repositories import (
-    get_instrument_parameters,
+    get_instrument_parameters_batch,
     get_latest_snapshot,
-    instrument_exists,
 )
 from app.schemas import (
     ApiError,
@@ -91,12 +90,13 @@ def read_decimal(
 
 
 def calculate_trade(
-    connection: Connection,
+    parameters_by_isin: dict[str, dict],
     snapshot_id: int | None,
     index: int,
     trade: TradeInput,
 ) -> TradeSuccess:
-    if not instrument_exists(connection, trade.isin):
+    parameters = parameters_by_isin.get(trade.isin)
+    if parameters is None:
         raise TradeCalculationError(
             "INSTRUMENT_NOT_FOUND",
             "Инструмент с указанным ISIN не найден",
@@ -108,13 +108,7 @@ def calculate_trade(
             "Нет опубликованного набора данных",
         )
 
-    parameters = get_instrument_parameters(
-        connection,
-        snapshot_id,
-        trade.isin,
-    )
-
-    if parameters is None:
+    if parameters["parameter_snapshot_id"] is None:
         raise TradeCalculationError(
             "PARAMETER_SNAPSHOT_NOT_FOUND",
             "В выбранном снапшоте нет параметров инструмента",
@@ -174,6 +168,24 @@ def process_calculation(
     request: CalculationRequest,
 ) -> CalculationResponse:
     results: list[TradeResult] = []
+    validated_trades: list[tuple[int, TradeInput]] = []
+
+    for index, raw_trade in enumerate(request.trades):
+        try:
+            trade = TradeInput.model_validate(raw_trade)
+        except ValidationError as exc:
+            results.append(
+                TradeFailure(
+                    index=index,
+                    error=ApiError(
+                        code="VALIDATION_ERROR",
+                        message="Некорректные данные сделки",
+                        details=[make_error_detail(error) for error in exc.errors()],
+                    ),
+                )
+            )
+        else:
+            validated_trades.append((index, trade))
 
     with get_connection() as connection:
         connection.isolation_level = IsolationLevel.REPEATABLE_READ
@@ -191,29 +203,15 @@ def process_calculation(
         )
         snapshot_id = snapshot["id"] if snapshot is not None else None
 
-        for index, raw_trade in enumerate(request.trades):
-            try:
-                trade = TradeInput.model_validate(raw_trade)
+        isins = sorted({trade.isin for _, trade in validated_trades})
+        parameters_by_isin = get_instrument_parameters_batch(
+            connection, snapshot_id, isins,
+        )
 
-            except ValidationError as exc:
-                results.append(
-                    TradeFailure(
-                        index=index,
-                        error=ApiError(
-                            code="VALIDATION_ERROR",
-                            message="Некорректные данные сделки",
-                            details=[
-                                make_error_detail(error)
-                                for error in exc.errors()
-                            ],
-                        ),
-                    )
-                )
-                continue
-
+        for index, trade in validated_trades:
             try:
                 result = calculate_trade(
-                    connection,
+                    parameters_by_isin,
                     snapshot_id,
                     index,
                     trade,
@@ -256,6 +254,8 @@ def process_calculation(
                 )
 
             results.append(result)
+
+    results.sort(key=lambda result: result.index)
 
     successful_results = [
         result

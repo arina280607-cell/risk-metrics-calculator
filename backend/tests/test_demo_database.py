@@ -99,7 +99,7 @@ def test_failed_demo_load_rolls_back(postgres_schema, monkeypatch):
         assert connection.execute("SELECT count(*) AS count FROM fx_rates").fetchone()["count"] == 0
 
 
-def test_currency_rate_comes_from_selected_snapshot(demo_client):
+def test_currency_rate_comes_from_selected_snapshot_date(demo_client):
     with get_connection() as connection:
         connection.execute(
             """
@@ -108,7 +108,10 @@ def test_currency_rate_comes_from_selected_snapshot(demo_client):
             """,
             (init_demo_db.DEMO_DATE + timedelta(days=3),),
         )
-        connection.execute("INSERT INTO fx_rates VALUES (100, 'USD', 100)")
+        connection.execute(
+            "INSERT INTO fx_rates (as_of_date, currency, rub_per_unit) VALUES (%s, 'USD', 100)",
+            (init_demo_db.DEMO_DATE + timedelta(days=3),),
+        )
         connection.execute(
             """
             INSERT INTO instrument_parameters
@@ -202,8 +205,8 @@ def test_missing_fx_is_reported_as_missing_parameter(demo_client):
     with get_connection() as connection:
         connection.execute(
             """
-            DELETE FROM fx_rates f USING snapshot_batches s
-            WHERE f.snapshot_id = s.id AND s.as_of_date = %s AND f.currency = 'USD'
+            DELETE FROM fx_rates
+            WHERE as_of_date = %s AND currency = 'USD'
             """,
             (init_demo_db.DEMO_DATE,),
         )
@@ -213,3 +216,34 @@ def test_missing_fx_is_reported_as_missing_parameter(demo_client):
     assert data["status"] == "ERROR"
     assert data["results"][0]["error"]["code"] == "MISSING_INSTRUMENT_PARAMETERS"
     assert "fx_to_rub" in data["results"][0]["error"]["message"]
+
+
+def test_rates_can_be_added_without_creating_a_snapshot(demo_client):
+    with get_connection() as connection:
+        connection.execute(
+            "INSERT INTO fx_rates (as_of_date, currency, rub_per_unit) VALUES (%s, 'USD', 120)",
+            (init_demo_db.DEMO_DATE + timedelta(days=1),),
+        )
+        assert connection.execute(
+            "SELECT count(*) AS count FROM snapshot_batches"
+        ).fetchone()["count"] == 23
+
+    data = demo_client.post(
+        URL, json={"trades": [{"isin": "RU000A000032", "quantity": 100}]}
+    ).json()
+    assert data["snapshot"]["as_of_date"] == str(init_demo_db.DEMO_DATE)
+    # Более свежий независимый курс не меняет исторический расчёт.
+    assert Decimal(data["results"][0]["position_value"]) == Decimal("8528211")
+
+
+def test_existing_independent_rates_are_not_overwritten(demo_client, monkeypatch):
+    new_date = init_demo_db.DEMO_DATE + timedelta(days=1)
+    with get_connection() as connection:
+        connection.execute("INSERT INTO fx_rates (as_of_date, currency, rub_per_unit) VALUES (%s, 'USD', 105)", (new_date,))
+    monkeypatch.setattr(init_demo_db, "DEMO_DATE", new_date)
+    init_demo_db.initialize_demo_database()
+    with get_connection() as connection:
+        assert connection.execute(
+            "SELECT rub_per_unit FROM fx_rates WHERE as_of_date = %s AND currency = 'USD'",
+            (new_date,),
+        ).fetchone()["rub_per_unit"] == Decimal("105")
