@@ -7,6 +7,7 @@ from decimal import Decimal, DecimalException
 
 from psycopg import Connection, DataError, IntegrityError
 
+from app.cbr import snapshot_rates
 from app.calculator import calculate_dv01
 from app.validators import is_valid_isin
 
@@ -144,8 +145,28 @@ def validate_parameters(row, instruments: dict, rates: dict) -> tuple:
     return isin, *values
 
 
-def load_snapshot(connection: Connection, as_of_date: date, rates: list,
+def save_rates(connection, as_of_date, rates, *, update=False):
+    rate_rows = []
+    for currency, rate in rates:
+        value = read_number("rub_per_unit", rate)
+        if value <= 0 or currency == "RUB" and value != 1:
+            raise ValueError(f"Некорректный валютный курс {currency}")
+        rate_rows.append((as_of_date, currency, value))
+    with connection.cursor() as cursor:
+        action = "DO UPDATE SET rub_per_unit = EXCLUDED.rub_per_unit" if update else "DO NOTHING"
+        cursor.executemany(f"""
+            INSERT INTO fx_rates (as_of_date, currency, rub_per_unit)
+            VALUES (%s, %s, %s) ON CONFLICT (as_of_date, currency) {action}
+            """, rate_rows)
+        return cursor.rowcount
+
+
+def load_snapshot(connection: Connection, as_of_date: date, rates: list | None,
                   parameters: list, instruments: dict) -> tuple[int, int] | None:
+    # Учебные наборы передают свои курсы, для реальных запрашиваем ЦБ.
+    use_cbr = rates is None
+    if use_cbr:
+        rates = snapshot_rates(as_of_date)
     try:
         with connection.transaction():
             snapshot = connection.execute("""
@@ -156,17 +177,7 @@ def load_snapshot(connection: Connection, as_of_date: date, rates: list,
                 return None
             snapshot_id = snapshot["id"]
             # Валютные данные общие для набора: ошибка их записи отменяет загрузку.
-            rate_rows = []
-            for currency, rate in rates:
-                value = read_number("rub_per_unit", rate)
-                if value <= 0 or currency == "RUB" and value != 1:
-                    raise ValueError(f"Некорректный валютный курс {currency}")
-                rate_rows.append((as_of_date, currency, value))
-            with connection.cursor() as cursor:
-                cursor.executemany("""
-                    INSERT INTO fx_rates (as_of_date, currency, rub_per_unit)
-                    VALUES (%s, %s, %s) ON CONFLICT (as_of_date, currency) DO NOTHING
-                    """, rate_rows)
+            save_rates(connection, as_of_date, rates, update=use_cbr)
             available_rates = {
                 row["currency"]: row["rub_per_unit"]
                 for row in connection.execute("""
