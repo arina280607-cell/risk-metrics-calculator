@@ -1,8 +1,12 @@
 """Воспроизводимый синтетический рынок; эмитенты, ISIN и котировки учебные."""
 
+import logging
 from dataclasses import dataclass
 from datetime import date, timedelta
 from math import cos, sin
+
+
+logger = logging.getLogger(__name__)
 
 
 # Название, валюта третьего выпуска, условный кредитный спред.
@@ -144,12 +148,27 @@ def fx_rates(day_index: int) -> list[tuple[str, str]]:
     ]
 
 
+def generate_parameters(issues, as_of_date: date, day_index: int) -> list[tuple]:
+    parameters = []
+    for issue in issues:
+        try:
+            row = issue_parameters(issue, as_of_date, day_index)
+            if not isinstance(row, (tuple, list)) or len(row) != 5 or row[0] != issue.isin:
+                raise ValueError("Генератор вернул неверный набор параметров")
+        except (ValueError, TypeError, ArithmeticError, LookupError) as exc:
+            logger.warning("Пропущен ISIN %s; дата=%s; этап=генерация; причина=%s",
+                           issue.isin, as_of_date, exc)
+        else:
+            parameters.append(tuple(row))
+    return parameters
+
+
 MARKET_ISSUES = make_issues()
 MARKET_INSTRUMENTS = [
     (issue.isin, issue.name, issue.currency, issue.coupon_type, issue.frequency)
     for issue in MARKET_ISSUES
 ]
 MARKET_SNAPSHOTS = [
-    (day, fx_rates(day_index), [issue_parameters(issue, day, day_index) for issue in MARKET_ISSUES])
+    (day, fx_rates(day_index), generate_parameters(MARKET_ISSUES, day, day_index))
     for day_index, day in enumerate(MARKET_DATES)
 ]
