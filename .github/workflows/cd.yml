@@ -1,0 +1,110 @@
+name: CD
+
+on:
+  push:
+    branches:
+      - develop
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: risk-metrics-demo-deploy
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    if: github.ref == 'refs/heads/develop'
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Package application
+        shell: bash
+        run: |
+          tar --exclude='__pycache__' --exclude='.env' --exclude='.env.local' \
+            -czf "$RUNNER_TEMP/risk-metrics-deploy.tar.gz" \
+            compose.yaml .env.example \
+            backend/Dockerfile backend/.dockerignore backend/requirements.txt \
+            backend/schema.sql backend/migrations backend/app \
+            frontend/Dockerfile frontend/.dockerignore frontend/nginx.conf \
+            frontend/package.json frontend/package-lock.json frontend/index.html \
+            frontend/vite.config.ts frontend/tsconfig*.json frontend/src frontend/public
+
+      - name: Build and deploy on the server
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_PORT || '22' }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          : "${DEPLOY_HOST:?Set the DEPLOY_HOST Actions variable}"
+          : "${DEPLOY_USER:?Set the DEPLOY_USER Actions variable}"
+          : "${DEPLOY_SSH_KEY:?Set the DEPLOY_SSH_KEY Actions secret}"
+          : "${DEPLOY_KNOWN_HOSTS:?Set the DEPLOY_KNOWN_HOSTS Actions secret}"
+
+          ssh_dir=$(mktemp -d "$RUNNER_TEMP/risk-metrics-ssh.XXXXXX")
+          trap 'rm -rf -- "$ssh_dir"' EXIT
+          chmod 700 "$ssh_dir"
+          printf '%s\n' "$DEPLOY_SSH_KEY" | tr -d '\r' > "$ssh_dir/key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" | tr -d '\r' > "$ssh_dir/known_hosts"
+          chmod 600 "$ssh_dir/key" "$ssh_dir/known_hosts"
+
+          ssh_options=(
+            -i "$ssh_dir/key"
+            -o IdentitiesOnly=yes
+            -o BatchMode=yes
+            -o StrictHostKeyChecking=yes
+            -o "UserKnownHostsFile=$ssh_dir/known_hosts"
+            -o ConnectTimeout=15
+            -o ServerAliveInterval=20
+            -o ServerAliveCountMax=3
+          )
+          target="$DEPLOY_USER@$DEPLOY_HOST"
+          upload="risk-metrics-cd-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.tar.gz"
+
+          scp -P "$DEPLOY_PORT" "${ssh_options[@]}" \
+            "$RUNNER_TEMP/risk-metrics-deploy.tar.gz" "$target:$upload"
+          ssh -p "$DEPLOY_PORT" "${ssh_options[@]}" "$target" \
+            "bash -se -- '$upload'" <<'REMOTE'
+          set -euo pipefail
+          archive="$HOME/$1"
+          project="$HOME/risk-metrics-calculator"
+          stage=$(mktemp -d)
+          trap 'rm -rf -- "$stage"; rm -f -- "$archive"' EXIT
+
+          if [[ ! -s "$project/.env" ]]; then
+            echo "Missing deployment configuration: $project/.env" >&2
+            exit 1
+          fi
+          if ! command -v rsync >/dev/null; then
+            echo "Install rsync on the deployment server." >&2
+            exit 1
+          fi
+
+          tar -xzf "$archive" -C "$stage"
+          compose=(sudo -n docker compose --project-name risk-metrics-calculator --env-file "$project/.env")
+          "${compose[@]}" -f "$stage/compose.yaml" build
+
+          # Mirror build inputs that may contain files deleted in a new revision.
+          for path in backend/app backend/migrations frontend/src frontend/public; do
+            mkdir -p "$project/$path"
+            rsync -a --delete "$stage/$path/" "$project/$path/"
+          done
+          rsync -a "$stage/compose.yaml" "$stage/.env.example" \
+            "$stage/backend" "$stage/frontend" "$project/"
+
+          "${compose[@]}" -f "$project/compose.yaml" up -d --no-build --wait --wait-timeout 120
+          "${compose[@]}" -f "$project/compose.yaml" ps
+          REMOTE

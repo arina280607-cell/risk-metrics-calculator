@@ -5,6 +5,7 @@ on:
     branches:
       - develop
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -13,11 +14,11 @@ jobs:
   frontend:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
@@ -29,16 +30,34 @@ jobs:
         working-directory: frontend
         run: npm run lint
 
+      - name: Run frontend tests
+        working-directory: frontend
+        run: npm test
+
       - name: Build frontend
         working-directory: frontend
         run: npm run build
 
   backend:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: risk_metrics_ci
+          POSTGRES_USER: risk_ci
+          POSTGRES_PASSWORD: risk_ci
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U risk_ci -d risk_metrics_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
           cache: pip
@@ -53,6 +72,9 @@ jobs:
       - name: Run backend tests
         working-directory: backend
         env:
-          DATABASE_PATH: ${{ runner.temp }}/test_ci.db
-          PYTHONPATH: .
-        run: pytest
+          POSTGRES_HOST: 127.0.0.1
+          POSTGRES_PORT: ${{ job.services.postgres.ports[5432] }}
+          POSTGRES_DB: risk_metrics_ci
+          POSTGRES_USER: risk_ci
+          POSTGRES_PASSWORD: risk_ci
+        run: python -m pytest
