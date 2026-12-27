@@ -1,0 +1,54 @@
+---
+config:
+  theme: base
+  themeVariables:
+    attributeBackgroundColorOdd: "#FFFFFF"
+    attributeBackgroundColorEven: "#FFFFFF"
+---
+
+%% || означает «ровно один», o{ означает «ноль или несколько».
+%% связь A ||--o{ B означает, что одной записи A соответствует от нуля до
+%% нескольких записей B. Каждая запись B связана ровно с одной записью A.
+erDiagram
+    %% Снапшот объединяет параметры облигаций за одну торговую дату.
+    snapshot_batches ||--o{ instrument_parameters : "содержит параметры"
+
+    %% У одного выпуска облигаций могут быть параметры за разные даты.
+    instruments ||--o{ instrument_parameters : "имеет параметры по датам"
+
+    %% Курсы независимы от снапшотов. Для каждой валюты из instruments
+    %% выбирается курс на дату снапшота либо ближайшую предшествующую; его дата возвращается в API.
+
+    %% PK - первичный ключ. Несколько полей с PK образуют один составной ключ.
+    %% FK - внешний ключ. Он может состоять из одного или нескольких полей.
+    instruments ["instruments - постоянные данные выпуска, одна запись на ISIN"] {
+        varchar(12) isin PK
+        text name
+        varchar(3) currency "Валюта выпуска"
+        text coupon_type "fixed или floating"
+        integer coupon_payments_per_year "Количество купонных выплат в год"
+    }
+
+    %% as_of_date должна быть уникальной, так как данные загружаются раз в сутки за прошлый торговый день.
+    snapshot_batches ["snapshot_batches - версия данных за торговый день"] {
+        bigint id PK
+        date as_of_date UK "Торговая дата"
+        text status "LOADING (загрузка снапшота) или PUBLISHED (готов к расчету)"
+        timestamptz published_at "Время публикации"
+    }
+
+    fx_rates ["fx_rates - курсы валют к рублю"]{
+        date as_of_date PK "Дата курса, формат YYYY-MM-DD"
+        varchar(3) currency PK "Код валюты, например USD"
+        numeric rub_per_unit "Рубли за 1 единицу валюты"
+    }
+
+    %% isin - ссылка на выпуск в instruments
+    instrument_parameters ["instrument_parameters - изменяемые данные по ISIN и снапшоту"]{
+        bigint snapshot_id PK,FK
+        varchar(12) isin PK,FK
+        numeric nominal "Текущий номинал с учётом амортизации, в валюте выпуска"
+        numeric dirty_quote_percent "Котировка с НКД в процентах"
+        numeric modified_duration
+        numeric convexity
+    }

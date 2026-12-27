@@ -1,93 +1,190 @@
-# risk-metrics-calculator
+# Калькулятор DV01 для гипотетических сделок с облигациями
 
+Команда «Капиталисты» · МАИ · Кейс 3
 
+Приложение помогает оценить, как изменится стоимость одной или нескольких позиций
+при росте доходности облигаций на один базисный пункт (0,01 процентного пункта).
+Пользователь вводит ISIN и количество облигаций. Калькулятор показывает стоимость
+позиции, DV01 каждой сделки и сумму DV01 успешно рассчитанных сделок в рублях.
 
-## Getting started
+## Быстрый запуск
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+Понадобятся Git и Docker с Docker Compose. Для первого запуска скопируйте
+ветку с полной версией приложения:
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
-
-## Add your files
-
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
-
-```
-cd existing_repo
-git remote add origin https://gitlab.mai.ru/ArAKozlova/risk-metrics-calculator.git
-git branch -M main
-git push -uf origin main
+```sh
+git clone --branch feat/frontend-backend-integration https://github.com/arina280607-cell/risk-metrics-calculator.git
+cd risk-metrics-calculator
 ```
 
-## Integrate with your tools
+Из корня проекта запустите сервисы и загрузите данные в учебную базу:
 
-* [Set up project integrations](https://gitlab.mai.ru/ArAKozlova/risk-metrics-calculator/-/settings/integrations)
+```sh
+docker compose up -d --build --wait
+docker compose ps
+docker compose exec backend python -m app.init_demo_db
+```
 
-## Collaborate with your team
+Откройте [калькулятор](http://127.0.0.1:8080), нажмите **«Добавить сделку»**,
+введите `RU000A000008` и количество `100`, затем нажмите **«Рассчитать»**.
+На исходном учебном наборе стоимость позиции составит **86 579,80 ₽**,
+а DV01 — **−30,51667 ₽**. При заданном росте доходности стоимость позиции
+по оценке модели снизится примерно на 30,52 ₽.
 
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+Для просмотра журналов выполните `docker compose logs -f frontend backend db cbr`.
+Команда `docker compose down` останавливает сервисы. Данные остаются в томе
+`postgres_data`, поэтому при обычном перезапуске повторная загрузка не нужна.
 
-## Test and Deploy
+## Примеры для проверки
 
-Use the built-in continuous integration in GitLab.
+Используйте учебные ISIN из таблицы. Произвольная облигация может отсутствовать в базе.
 
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
+| ISIN | Количество | Ожидаемый результат на учебном наборе |
+| --- | ---: | --- |
+| `RU000A000008` | 100 | Фиксированный купон, DV01 ≈ −30,51667 ₽ |
+| `RU000A000008` | −100 | Короткая позиция, DV01 ≈ +30,51667 ₽ |
+| `RU000A000016` | 100 | Плавающий купон, DV01 = −2,5075 ₽ |
+| `RU000A000032` | 100 | Позиция в USD, видны курс и дата пересчёта |
+| `RU000A000024` | 100 | Нет параметров на дату снимка |
+| `RU000A000073` | 100 | Инструмент не найден |
+| `RU000A000009` | 100 | Неверная контрольная цифра ISIN |
 
-***
+**Проверка общего итога.** Добавьте первые две строки одновременно.
+Противоположные позиции компенсируют друг друга, итог равен нулю.
+Затем добавьте `RU000A000024`. Появится частичный результат, в котором учтены
+две сделки из трёх. Если ни одна сделка не рассчитана, числового итога нет.
 
-# Editing this README
+После добавления, редактирования или удаления сделки нажмите «Рассчитать» снова.
+До пересчёта интерфейс скрывает прежний итог. Во время запроса редактирование
+и повторная отправка заблокированы.
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+## Архитектура
 
-## Suggestions for a good README
+| Сервис Docker Compose | Назначение |
+| --- | --- |
+| `frontend` | React, TypeScript и CSS. Vite собирает приложение. Nginx отдаёт статические файлы и проксирует запросы `/api/` на `backend:8000`. |
+| `backend` | Python, FastAPI, Pydantic и Uvicorn. Проверяет сделки, запрашивает параметры в PostgreSQL, рассчитывает DV01 и возвращает результат. Готовность проверяется через `/ready`. |
+| `db` | PostgreSQL 17. Хранит справочник инструментов, снимки параметров и историю курсов. При создании пустого тома применяется [схема БД](backend/schema.sql). |
+| `cbr` | Отдельный процесс Python ежедневно в 02:00 по Москве запрашивает через API Банка России курсы за предыдущий день и сохраняет их в БД. |
+### Обновление через GitHub Actions
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+При обновлении ветки `develop` workflow [CD](.github/workflows/cd.yml) запускает
+[CI](.github/workflows/ci.yml) для этой ревизии. После успешных проверок GitHub
+Actions собирает архив и передаёт его по SSH. Сервер собирает образы во временной
+папке и обновляет существующий проект Compose из `~/risk-metrics-calculator`.
+Для выкладки используются серверный `.env` и существующий том PostgreSQL.
 
-## Name
-Choose a self-explaining name for your project.
+Перед первой автоматической выкладкой проверьте, что приложение уже развёрнуто
+в этой папке, на сервере есть `rsync`, а `sudo -n docker compose version`
+работает без запроса пароля. Создайте отдельный SSH-ключ без парольной фразы
+для Actions и добавьте его публичную часть в `~/.ssh/authorized_keys`
+пользователя выкладки.
 
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
+Укажите значения из таблицы в настройках репозитория в разделе
+**Secrets and variables → Actions**.
 
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
+| Где | Имя | Значение |
+| --- | --- | --- |
+| Variables | `DEPLOY_HOST` | Публичный IP или SSH-имя сервера |
+| Variables | `DEPLOY_USER` | Пользователь SSH |
+| Variables | `DEPLOY_PORT` | SSH-порт, по умолчанию `22` |
+| Secrets | `DEPLOY_SSH_KEY` | Приватная часть отдельного ключа для Actions |
+| Secrets | `DEPLOY_KNOWN_HOSTS` | Запись из `known_hosts` с проверенным ключом сервера |
 
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
+Проверяйте результат в **Actions → CD**. Ручной запуск можно выбрать для ветки
+`develop` после появления workflow в ветке по умолчанию.
 
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
 
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
+### Источники и даты
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+- Параметры облигаций и исходные курсы демонстрационной базы сгенерированы для учебных сценариев. Для загрузки официальных курсов сервису `cbr` нужен доступ к API Банка России.
+- Для всех сделок одного запроса используется последний опубликованный снимок. Если ему больше трёх календарных дней, приложение показывает предупреждение и продолжает расчёт.
+- Если для бумаги нет необходимых параметров, она исключается из итога. Параметры этой бумаги из более старого снимка не подставляются.
+- Для рублёвой бумаги коэффициент пересчёта равен 1. Для других валют используется курс на дату снимка или ближайшую более раннюю дату. В последнем случае видны дата курса и предупреждение. Если подходящего курса нет, сделка не рассчитывается.
+- Курсы, загруженные за даты позже снимка, не меняют расчёт по этому снимку. Поэтому в историческом примере может использоваться учебный курс.
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
+### Расчёт DV01
 
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
+[Расчётный модуль](backend/app/calculator.py) использует десятичную арифметику.
+Знак результата показывает направление изменения стоимости.
 
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
+```text
+V = количество × номинал × (полная котировка в процентах / 100) × курс
+Δy = 0,0001
+DV01 = V × (−Dmod × Δy + 0,5 × C × Δy²)
+```
 
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
+Для фиксированного купона модифицированная дюрация Dmod и выпуклость C берутся
+из параметров бумаги. Для плавающего купона по методике проекта Dmod равна
+единице, делённой на число купонных выплат в год, а C равна нулю.
 
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
+## API
 
-## License
-For open source projects, say how it is licensed.
+`POST /api/v1/calculations/dv01` принимает до 1 000 сделок за запрос.
+Поле `quantity` — целое количество облигаций от −10¹² до 10¹² включительно.
+Отрицательное значение обозначает короткую позицию, ноль допустим.
 
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+```json
+{
+  "trades": [
+    { "isin": "RU000A000008", "quantity": 100 },
+    { "isin": "RU000A000024", "quantity": 100 }
+  ]
+}
+```
+
+Интерфейс проверяет формат и контрольную цифру ISIN, а также числовой ввод.
+Карточки с ошибками остаются на экране, остальные отправляются одним запросом.
+
+- `calculation_id`, `metric` и `result_currency` определяют расчёт, метрику и валюту результата.
+- `status` принимает значения `SUCCESS`, `PARTIAL_SUCCESS` или `ERROR`. Для примера выше ожидается `PARTIAL_SUCCESS`.
+- `snapshot` и `snapshot_warning` содержат сведения о наборе параметров и предупреждение, если оно есть.
+- `results[].index` — индекс сделки в отправленном массиве с нуля. Для успешной сделки возвращаются `position_value`, `result_value`, `duration_used`, `convexity_used`, `rate_shift_bps`, `fx_to_rub` и `fx_as_of_date`. При ошибке возвращается объект `error` с полями `code`, `message`, `details`.
+- `total_value` — сумма успешных результатов или `null`, если их нет. Десятичные значения могут передаваться строками.
+
+## Разработка и проверка интерфейса
+
+Для отдельного запуска frontend понадобятся Node.js 24 и npm.
+В каталоге `frontend` создайте или дополните файл `.env.local`.
+Для работы с локальным API на порте 8000 укажите:
+
+```dotenv
+VITE_DEMO_MODE=false
+VITE_API_URL=
+```
+
+При пустом `VITE_API_URL` Vite направляет запросы `/api/` на `localhost:8000`.
+Если весь проект уже запущен в Docker, откройте `http://127.0.0.1:8080` без запуска Vite.
+Для проверки интерфейса без API установите `VITE_DEMO_MODE=true` и перезапустите
+Vite. Этот режим работает только при разработке и возвращает учебные ответы,
+которые могут отличаться от расчётов по базе.
+
+Из корня проекта выполните:
+
+```sh
+cd frontend
+npm ci
+npm run dev
+```
+
+Откройте адрес `Local` из терминала. Для проверки в каталоге `frontend` выполните:
+
+```sh
+npm test
+npm run lint
+npm run build
+```
+
+Запуск API без контейнеров и тесты описаны в [руководстве backend](backend/README.md).
+
+## Настройка сервера
+
+Перед первым запуском на сервере создайте корневой `.env` по образцу
+[.env.example](.env.example) и задайте собственный `POSTGRES_PASSWORD`.
+Для существующей БД смена переменной требует отдельного обновления пароля роли
+в PostgreSQL. При переходе со старой схемы проверьте [миграции](backend/DATABASE.md#обновление-существующей-бд).
+
+По умолчанию сайт доступен на `127.0.0.1:8080`, PostgreSQL — на `127.0.0.1:5432`.
+Переменные `FRONTEND_HOST`, `FRONTEND_PORT` и `POSTGRES_PORT` управляют привязкой
+сайта и портами хоста. В сети Compose база доступна по адресу `db:5432`.
+Для публичного HTTPS можно направить трафик обратного прокси на `127.0.0.1:8080`.
