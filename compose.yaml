@@ -21,7 +21,7 @@ services:
   backend:
     build: ./backend
     restart: unless-stopped
-    environment:
+    environment: &backend_db
       POSTGRES_HOST: db
       POSTGRES_PORT: "5432"
       POSTGRES_DB: ${POSTGRES_DB:-risk_metrics}
@@ -36,6 +36,15 @@ services:
       timeout: 5s
       retries: 10
       start_period: 5s
+
+  cbr:
+    build: ./backend
+    command: ["python", "-m", "app.cbr_scheduler"]
+    restart: unless-stopped
+    environment: *backend_db
+    depends_on:
+      db:
+        condition: service_healthy
 
   frontend:
     build: ./frontend
